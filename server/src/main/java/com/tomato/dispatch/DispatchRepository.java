@@ -1,10 +1,9 @@
 package com.tomato.dispatch;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.tomato.auth.RestaurantEntity;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -18,117 +17,108 @@ import java.util.UUID;
 public class DispatchRepository
         implements DispatchJobStore, OfferStore, RiderCapacityStore, OrderAssignmentStore {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public DispatchRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public DispatchRepository(EntityManager em) {
+        this.em = em;
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public Optional<DispatchJobRecord> claimDueJob(Instant now) {
-        return jdbc.sql("""
-                        SELECT id, order_id, run_at, attempts
+        List<DispatchJobEntity> rows = em.createNativeQuery("""
+                        SELECT id, order_id, run_at, attempts, created_at
                         FROM dispatch_jobs
                         WHERE run_at <= :now
                         ORDER BY run_at ASC
                         LIMIT 1
                         FOR UPDATE SKIP LOCKED
-                        """)
-                .param("now", toOdt(now))
-                .query((rs, rowNum) -> new DispatchJobRecord(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("order_id", UUID.class),
-                        rs.getObject("run_at", OffsetDateTime.class).toInstant(),
-                        rs.getInt("attempts")
-                ))
-                .optional();
+                        """, DispatchJobEntity.class)
+                .setParameter("now", toOdt(now))
+                .getResultList();
+        return rows.stream().findFirst().map(DispatchJobEntity::toRecord);
     }
 
     @Override
     public void rescheduleJob(UUID jobId, Instant nextRunAt) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         UPDATE dispatch_jobs
                         SET run_at = :runAt,
                             attempts = attempts + 1
                         WHERE id = :id
                         """)
-                .param("id", jobId)
-                .param("runAt", toOdt(nextRunAt))
-                .update();
+                .setParameter("id", jobId)
+                .setParameter("runAt", toOdt(nextRunAt))
+                .executeUpdate();
     }
 
     @Override
     public void rescheduleByOrderId(UUID orderId, Instant nextRunAt) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         UPDATE dispatch_jobs
                         SET run_at = :runAt
                         WHERE order_id = :orderId
                         """)
-                .param("orderId", orderId)
-                .param("runAt", toOdt(nextRunAt))
-                .update();
+                .setParameter("orderId", orderId)
+                .setParameter("runAt", toOdt(nextRunAt))
+                .executeUpdate();
     }
 
     @Override
     public void deleteByOrderId(UUID orderId) {
-        jdbc.sql("DELETE FROM dispatch_jobs WHERE order_id = :orderId")
-                .param("orderId", orderId)
-                .update();
+        em.createNativeQuery("DELETE FROM dispatch_jobs WHERE order_id = :orderId")
+                .setParameter("orderId", orderId)
+                .executeUpdate();
     }
 
     @Override
     public Optional<OfferRecord> findById(UUID offerId) {
-        return jdbc.sql("""
-                        SELECT id, order_id, rider_id, status, expires_at, created_at
-                        FROM offers
-                        WHERE id = :id
-                        """)
-                .param("id", offerId)
-                .query(this::mapOffer)
-                .optional();
+        return Optional.ofNullable(em.find(OfferEntity.class, offerId))
+                .map(OfferEntity::toRecord);
     }
 
     @Override
     public List<OfferRecord> findPendingByRider(UUID riderId, Instant now) {
-        return jdbc.sql("""
-                        SELECT id, order_id, rider_id, status, expires_at, created_at
-                        FROM offers
-                        WHERE rider_id = :riderId
-                          AND status = 'PENDING'
-                          AND expires_at > :now
-                        ORDER BY created_at DESC
-                        """)
-                .param("riderId", riderId)
-                .param("now", toOdt(now))
-                .query(this::mapOffer)
-                .list();
+        return em.createQuery("""
+                        SELECT o FROM OfferEntity o
+                        WHERE o.riderId = :riderId
+                          AND o.status = :status
+                          AND o.expiresAt > :now
+                        ORDER BY o.createdAt DESC
+                        """, OfferEntity.class)
+                .setParameter("riderId", riderId)
+                .setParameter("status", OfferStatus.PENDING)
+                .setParameter("now", now)
+                .getResultList()
+                .stream()
+                .map(OfferEntity::toRecord)
+                .toList();
     }
 
     @Override
     public Set<UUID> findOfferedRiderIds(UUID orderId) {
-        List<UUID> ids = jdbc.sql("SELECT rider_id FROM offers WHERE order_id = :orderId")
-                .param("orderId", orderId)
-                .query((rs, rowNum) -> rs.getObject("rider_id", UUID.class))
-                .list();
+        List<UUID> ids = em.createQuery(
+                        "SELECT o.riderId FROM OfferEntity o WHERE o.orderId = :orderId", UUID.class)
+                .setParameter("orderId", orderId)
+                .getResultList();
         return new HashSet<>(ids);
     }
 
     @Override
     public void insertPendingOffer(OfferRecord offer) {
-        jdbc.sql("""
-                        INSERT INTO offers (id, order_id, rider_id, status, expires_at)
-                        VALUES (:id, :orderId, :riderId, 'PENDING', :expiresAt)
-                        """)
-                .param("id", offer.id())
-                .param("orderId", offer.orderId())
-                .param("riderId", offer.riderId())
-                .param("expiresAt", toOdt(offer.expiresAt()))
-                .update();
+        em.persist(new OfferEntity(
+                offer.id(),
+                offer.orderId(),
+                offer.riderId(),
+                OfferStatus.PENDING,
+                offer.expiresAt()
+        ));
+        em.flush();
     }
 
     @Override
     public int acceptIfPendingAndUnexpired(UUID offerId, UUID riderId, Instant now) {
-        return jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE offers
                         SET status = 'ACCEPTED'
                         WHERE id = :offerId
@@ -136,27 +126,38 @@ public class DispatchRepository
                           AND status = 'PENDING'
                           AND expires_at > :now
                         """)
-                .param("offerId", offerId)
-                .param("riderId", riderId)
-                .param("now", toOdt(now))
-                .update();
+                .setParameter("offerId", offerId)
+                .setParameter("riderId", riderId)
+                .setParameter("now", toOdt(now))
+                .executeUpdate();
+        if (rows > 0) {
+            em.flush();
+            em.clear();
+        }
+        return rows;
     }
 
     @Override
     public int expireIfPending(UUID offerId) {
-        return jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE offers
                         SET status = 'EXPIRED'
                         WHERE id = :offerId
                           AND status = 'PENDING'
                         """)
-                .param("offerId", offerId)
-                .update();
+                .setParameter("offerId", offerId)
+                .executeUpdate();
+        if (rows > 0) {
+            em.flush();
+            em.clear();
+        }
+        return rows;
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public List<UUID> expireStalePendingForOrder(UUID orderId, Instant now) {
-        return jdbc.sql("""
+        return em.createNativeQuery("""
                         UPDATE offers
                         SET status = 'EXPIRED'
                         WHERE order_id = :orderId
@@ -164,56 +165,56 @@ public class DispatchRepository
                           AND expires_at <= :now
                         RETURNING rider_id
                         """)
-                .param("orderId", orderId)
-                .param("now", toOdt(now))
-                .query((rs, rowNum) -> rs.getObject("rider_id", UUID.class))
-                .list();
+                .setParameter("orderId", orderId)
+                .setParameter("now", toOdt(now))
+                .getResultList();
     }
 
     @Override
     public List<OfferRecord> findExpiredPendingOffers(Instant now, int limit) {
-        return jdbc.sql("""
-                        SELECT id, order_id, rider_id, status, expires_at, created_at
-                        FROM offers
-                        WHERE status = 'PENDING'
-                          AND expires_at <= :now
-                        ORDER BY expires_at ASC
-                        LIMIT :limit
-                        """)
-                .param("now", toOdt(now))
-                .param("limit", limit)
-                .query(this::mapOffer)
-                .list();
+        return em.createQuery("""
+                        SELECT o FROM OfferEntity o
+                        WHERE o.status = :status
+                          AND o.expiresAt <= :now
+                        ORDER BY o.expiresAt ASC
+                        """, OfferEntity.class)
+                .setParameter("status", OfferStatus.PENDING)
+                .setParameter("now", now)
+                .setMaxResults(limit)
+                .getResultList()
+                .stream()
+                .map(OfferEntity::toRecord)
+                .toList();
     }
 
     @Override
     public boolean tryReserveSlot(UUID riderId) {
-        int rows = jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE riders
                         SET load = load + 1
                         WHERE user_id = :riderId
                           AND load < capacity
                         """)
-                .param("riderId", riderId)
-                .update();
+                .setParameter("riderId", riderId)
+                .executeUpdate();
         return rows == 1;
     }
 
     @Override
     public void releaseSlot(UUID riderId) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         UPDATE riders
                         SET load = load - 1
                         WHERE user_id = :riderId
                           AND load > 0
                         """)
-                .param("riderId", riderId)
-                .update();
+                .setParameter("riderId", riderId)
+                .executeUpdate();
     }
 
     @Override
     public int assignRiderIfReady(UUID orderId, UUID riderId) {
-        return jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE orders
                         SET rider_id = :riderId,
                             version = version + 1,
@@ -222,28 +223,20 @@ public class DispatchRepository
                           AND rider_id IS NULL
                           AND status = 'READY'
                         """)
-                .param("orderId", orderId)
-                .param("riderId", riderId)
-                .update();
+                .setParameter("orderId", orderId)
+                .setParameter("riderId", riderId)
+                .executeUpdate();
+        if (rows > 0) {
+            em.flush();
+            em.clear();
+        }
+        return rows;
     }
 
     @Override
     public Optional<RestaurantCoords> getRestaurantCoords(UUID restaurantId) {
-        return jdbc.sql("SELECT lat, lng FROM restaurants WHERE user_id = :id")
-                .param("id", restaurantId)
-                .query((rs, rowNum) -> new RestaurantCoords(rs.getDouble("lat"), rs.getDouble("lng")))
-                .optional();
-    }
-
-    private OfferRecord mapOffer(ResultSet rs, int rowNum) throws SQLException {
-        return new OfferRecord(
-                rs.getObject("id", UUID.class),
-                rs.getObject("order_id", UUID.class),
-                rs.getObject("rider_id", UUID.class),
-                OfferStatus.valueOf(rs.getString("status")),
-                rs.getObject("expires_at", OffsetDateTime.class).toInstant(),
-                rs.getObject("created_at", OffsetDateTime.class).toInstant()
-        );
+        return Optional.ofNullable(em.find(RestaurantEntity.class, restaurantId))
+                .map(r -> new RestaurantCoords(r.getLat(), r.getLng()));
     }
 
     private static OffsetDateTime toOdt(Instant instant) {

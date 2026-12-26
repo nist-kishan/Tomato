@@ -1,10 +1,10 @@
 package com.tomato.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.springframework.stereotype.Repository;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -13,143 +13,130 @@ import java.util.UUID;
 @Repository
 public class OrderRepository implements OrderReader, OrderWriter {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public OrderRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public OrderRepository(EntityManager em) {
+        this.em = em;
     }
 
     @Override
     public Optional<OrderRecord> findById(UUID orderId) {
-        return jdbc.sql("""
-                        SELECT id, customer_id, restaurant_id, rider_id, status, payment_status,
-                               total, drop_lat, drop_lng, version, created_at, updated_at
-                        FROM orders
-                        WHERE id = :id
-                        """)
-                .param("id", orderId)
-                .query(this::mapOrder)
-                .optional();
+        OrderEntity entity = em.find(OrderEntity.class, orderId);
+        return Optional.ofNullable(entity).map(OrderEntity::toRecord);
     }
 
     @Override
     public Optional<OrderRecord> findByIdForUpdate(UUID orderId) {
-        return jdbc.sql("""
-                        SELECT id, customer_id, restaurant_id, rider_id, status, payment_status,
-                               total, drop_lat, drop_lng, version, created_at, updated_at
-                        FROM orders
-                        WHERE id = :id
-                        FOR UPDATE
-                        """)
-                .param("id", orderId)
-                .query(this::mapOrder)
-                .optional();
+        OrderEntity entity = em.find(OrderEntity.class, orderId, LockModeType.PESSIMISTIC_WRITE);
+        return Optional.ofNullable(entity).map(OrderEntity::toRecord);
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public List<OrderEventRecord> findEvents(UUID orderId) {
-        return jdbc.sql("""
+        List<Object[]> rows = em.createNativeQuery("""
                         SELECT id, order_id, type, detail::text AS detail_json, created_at
                         FROM order_events
                         WHERE order_id = :orderId
                         ORDER BY created_at ASC
                         """)
-                .param("orderId", orderId)
-                .query((rs, rowNum) -> new OrderEventRecord(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("order_id", UUID.class),
-                        rs.getString("type"),
-                        rs.getString("detail_json"),
-                        rs.getObject("created_at", OffsetDateTime.class).toInstant()
+                .setParameter("orderId", orderId)
+                .getResultList();
+        return rows.stream()
+                .map(row -> new OrderEventRecord(
+                        (UUID) row[0],
+                        (UUID) row[1],
+                        (String) row[2],
+                        (String) row[3],
+                        toInstant(row[4])
                 ))
-                .list();
+                .toList();
     }
 
     @Override
     public boolean restaurantExists(UUID restaurantId) {
-        Integer count = jdbc.sql("SELECT COUNT(*) FROM restaurants WHERE user_id = :id")
-                .param("id", restaurantId)
-                .query(Integer.class)
-                .single();
+        Long count = em.createQuery(
+                        "SELECT COUNT(r) FROM RestaurantEntity r WHERE r.userId = :id", Long.class)
+                .setParameter("id", restaurantId)
+                .getSingleResult();
         return count != null && count > 0;
     }
 
     @Override
     public void insertOrder(OrderRecord order) {
-        jdbc.sql("""
-                        INSERT INTO orders (id, customer_id, restaurant_id, rider_id, status, payment_status,
-                                            total, drop_lat, drop_lng, version)
-                        VALUES (:id, :customerId, :restaurantId, :riderId, :status, :paymentStatus,
-                                :total, :dropLat, :dropLng, :version)
-                        """)
-                .param("id", order.id())
-                .param("customerId", order.customerId())
-                .param("restaurantId", order.restaurantId())
-                .param("riderId", order.riderId())
-                .param("status", order.status().name())
-                .param("paymentStatus", order.paymentStatus().name())
-                .param("total", order.total())
-                .param("dropLat", order.dropLat())
-                .param("dropLng", order.dropLng())
-                .param("version", order.version())
-                .update();
+        em.persist(new OrderEntity(
+                order.id(),
+                order.customerId(),
+                order.restaurantId(),
+                order.riderId(),
+                order.status(),
+                order.paymentStatus(),
+                order.total(),
+                order.dropLat(),
+                order.dropLng(),
+                order.version()
+        ));
+        em.flush();
     }
 
     @Override
     public int updateStatus(UUID orderId, OrderStatus expectedFrom, OrderStatus targetTo) {
-        return jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE orders
                         SET status = :targetTo,
                             version = version + 1,
                             updated_at = now()
                         WHERE id = :orderId AND status = :expectedFrom
                         """)
-                .param("orderId", orderId)
-                .param("expectedFrom", expectedFrom.name())
-                .param("targetTo", targetTo.name())
-                .update();
+                .setParameter("orderId", orderId)
+                .setParameter("expectedFrom", expectedFrom.name())
+                .setParameter("targetTo", targetTo.name())
+                .executeUpdate();
+        if (rows > 0) {
+            em.flush();
+            em.clear();
+        }
+        return rows;
     }
 
     @Override
     public int markPaid(UUID orderId) {
-        return jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         UPDATE orders
                         SET payment_status = 'PAID',
                             version = version + 1,
                             updated_at = now()
                         WHERE id = :orderId AND payment_status <> 'PAID'
                         """)
-                .param("orderId", orderId)
-                .update();
+                .setParameter("orderId", orderId)
+                .executeUpdate();
+        if (rows > 0) {
+            em.flush();
+            em.clear();
+        }
+        return rows;
     }
 
     @Override
     public void insertEvent(UUID orderId, String type, String detailJson) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         INSERT INTO order_events (id, order_id, type, detail)
                         VALUES (:id, :orderId, :type, CAST(:detail AS jsonb))
                         """)
-                .param("id", UUID.randomUUID())
-                .param("orderId", orderId)
-                .param("type", type)
-                .param("detail", detailJson)
-                .update();
+                .setParameter("id", UUID.randomUUID())
+                .setParameter("orderId", orderId)
+                .setParameter("type", type)
+                .setParameter("detail", detailJson)
+                .executeUpdate();
     }
 
-    private OrderRecord mapOrder(ResultSet rs, int rowNum) throws SQLException {
-        return new OrderRecord(
-                rs.getObject("id", UUID.class),
-                rs.getObject("customer_id", UUID.class),
-                rs.getObject("restaurant_id", UUID.class),
-                rs.getObject("rider_id", UUID.class),
-                OrderStatus.valueOf(rs.getString("status")),
-                PaymentStatus.valueOf(rs.getString("payment_status")),
-                rs.getLong("total"),
-                rs.getDouble("drop_lat"),
-                rs.getDouble("drop_lng"),
-                rs.getInt("version"),
-                rs.getObject("created_at", OffsetDateTime.class).toInstant(),
-                rs.getObject("updated_at", OffsetDateTime.class).toInstant()
-        );
+    private static Instant toInstant(Object value) {
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        return ((java.sql.Timestamp) value).toInstant();
     }
 }

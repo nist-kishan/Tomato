@@ -1,49 +1,37 @@
 package com.tomato.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public class IdempotencyRepository implements IdempotencyStore {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public IdempotencyRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public IdempotencyRepository(EntityManager em) {
+        this.em = em;
     }
 
     @Override
     public Optional<Entry> find(UUID customerId, String key) {
-        return jdbc.sql("""
-                        SELECT customer_id, key, request_hash, order_id
-                        FROM idempotency_keys
-                        WHERE customer_id = :customerId AND key = :key
-                        """)
-                .param("customerId", customerId)
-                .param("key", key)
-                .query((rs, rowNum) -> new Entry(
-                        rs.getObject("customer_id", UUID.class),
-                        rs.getString("key"),
-                        rs.getString("request_hash"),
-                        rs.getObject("order_id", UUID.class)
-                ))
-                .optional();
+        List<IdempotencyKeyEntity> rows = em.createQuery(
+                        "SELECT k FROM IdempotencyKeyEntity k WHERE k.customerId = :customerId AND k.key = :key",
+                        IdempotencyKeyEntity.class)
+                .setParameter("customerId", customerId)
+                .setParameter("key", key)
+                .getResultList();
+        return rows.stream()
+                .findFirst()
+                .map(k -> new Entry(k.getCustomerId(), k.getKey(), k.getRequestHash(), k.getOrderId()));
     }
 
     @Override
     public void save(UUID customerId, String key, String requestHash, UUID orderId) {
-        jdbc.sql("""
-                        INSERT INTO idempotency_keys (id, customer_id, key, request_hash, order_id)
-                        VALUES (:id, :customerId, :key, :requestHash, :orderId)
-                        """)
-                .param("id", UUID.randomUUID())
-                .param("customerId", customerId)
-                .param("key", key)
-                .param("requestHash", requestHash)
-                .param("orderId", orderId)
-                .update();
+        em.persist(new IdempotencyKeyEntity(UUID.randomUUID(), customerId, key, requestHash, orderId));
+        em.flush();
     }
 }

@@ -1,6 +1,6 @@
 package com.tomato.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -13,10 +13,10 @@ import java.util.UUID;
 @Component
 public class ExpireOffersAndReleaseCapacityEffect implements OrderSideEffectHandler {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public ExpireOffersAndReleaseCapacityEffect(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public ExpireOffersAndReleaseCapacityEffect(EntityManager em) {
+        this.em = em;
     }
 
     @Override
@@ -25,16 +25,16 @@ public class ExpireOffersAndReleaseCapacityEffect implements OrderSideEffectHand
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public void execute(OrderRecord order) {
-        List<UUID> expiredOfferRiders = jdbc.sql("""
+        List<UUID> expiredOfferRiders = em.createNativeQuery("""
                         UPDATE offers
                         SET status = 'EXPIRED'
                         WHERE order_id = :orderId AND status = 'PENDING'
                         RETURNING rider_id
                         """)
-                .param("orderId", order.id())
-                .query((rs, rowNum) -> rs.getObject("rider_id", UUID.class))
-                .list();
+                .setParameter("orderId", order.id())
+                .getResultList();
 
         for (UUID riderId : expiredOfferRiders) {
             decrementRiderLoad(riderId);
@@ -45,18 +45,18 @@ public class ExpireOffersAndReleaseCapacityEffect implements OrderSideEffectHand
         }
 
         // Remove any queued dispatch job so cancelled orders never leave orphan jobs.
-        jdbc.sql("DELETE FROM dispatch_jobs WHERE order_id = :orderId")
-                .param("orderId", order.id())
-                .update();
+        em.createNativeQuery("DELETE FROM dispatch_jobs WHERE order_id = :orderId")
+                .setParameter("orderId", order.id())
+                .executeUpdate();
     }
 
     private void decrementRiderLoad(UUID riderId) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         UPDATE riders
                         SET load = load - 1
                         WHERE user_id = :riderId AND load > 0
                         """)
-                .param("riderId", riderId)
-                .update();
+                .setParameter("riderId", riderId)
+                .executeUpdate();
     }
 }

@@ -1,15 +1,15 @@
 package com.tomato.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Component;
 
 @Component
 public class ReleaseRiderCapacityEffect implements OrderSideEffectHandler {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public ReleaseRiderCapacityEffect(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public ReleaseRiderCapacityEffect(EntityManager em) {
+        this.em = em;
     }
 
     @Override
@@ -22,12 +22,12 @@ public class ReleaseRiderCapacityEffect implements OrderSideEffectHandler {
         if (order.riderId() == null) {
             return;
         }
-        jdbc.sql("""
+        em.createNativeQuery("""
                         UPDATE riders
                         SET load = load - 1
                         WHERE user_id = :riderId AND load > 0
                         """)
-                .param("riderId", order.riderId())
-                .update();
+                .setParameter("riderId", order.riderId())
+                .executeUpdate();
     }
 }

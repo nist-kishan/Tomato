@@ -1,6 +1,6 @@
 package com.tomato.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
@@ -8,10 +8,10 @@ import java.util.UUID;
 @Component
 public class CreateDispatchJobEffect implements OrderSideEffectHandler {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public CreateDispatchJobEffect(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public CreateDispatchJobEffect(EntityManager em) {
+        this.em = em;
     }
 
     @Override
@@ -21,13 +21,13 @@ public class CreateDispatchJobEffect implements OrderSideEffectHandler {
 
     @Override
     public void execute(OrderRecord order) {
-        jdbc.sql("""
+        em.createNativeQuery("""
                         INSERT INTO dispatch_jobs (id, order_id, run_at, attempts)
                         VALUES (:id, :orderId, now(), 0)
                         ON CONFLICT (order_id) DO NOTHING
                         """)
-                .param("id", UUID.randomUUID())
-                .param("orderId", order.id())
-                .update();
+                .setParameter("id", UUID.randomUUID())
+                .setParameter("orderId", order.id())
+                .executeUpdate();
     }
 }

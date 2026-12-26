@@ -1,76 +1,56 @@
 package com.tomato.auth;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public class UserRepository implements UserReader, UserWriter {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public UserRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public UserRepository(EntityManager em) {
+        this.em = em;
     }
 
     @Override
     public Optional<UserRecord> findByEmail(String email) {
-        return jdbc.sql("SELECT id, email, role, password_hash FROM users WHERE email = :email")
-                .param("email", email)
-                .query((rs, rowNum) -> new UserRecord(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("email"),
-                        Role.valueOf(rs.getString("role")),
-                        rs.getString("password_hash")
-                ))
-                .optional();
+        List<UserEntity> rows = em.createQuery(
+                        "SELECT u FROM UserEntity u WHERE u.email = :email", UserEntity.class)
+                .setParameter("email", email)
+                .getResultList();
+        return rows.stream()
+                .findFirst()
+                .map(u -> new UserRecord(u.getId(), u.getEmail(), u.getRole(), u.getPasswordHash()));
     }
 
     @Override
     public boolean existsByEmail(String email) {
-        Integer count = jdbc.sql("SELECT COUNT(*) FROM users WHERE email = :email")
-                .param("email", email)
-                .query(Integer.class)
-                .single();
+        Long count = em.createQuery(
+                        "SELECT COUNT(u) FROM UserEntity u WHERE u.email = :email", Long.class)
+                .setParameter("email", email)
+                .getSingleResult();
         return count != null && count > 0;
     }
 
     @Override
     public void insertUser(UUID id, String email, Role role, String passwordHash) {
-        jdbc.sql("""
-                        INSERT INTO users (id, email, role, password_hash)
-                        VALUES (:id, :email, :role, :passwordHash)
-                        """)
-                .param("id", id)
-                .param("email", email)
-                .param("role", role.name())
-                .param("passwordHash", passwordHash)
-                .update();
+        em.persist(new UserEntity(id, email, role, passwordHash));
+        em.flush();
     }
 
     @Override
     public void insertRider(UUID userId, int capacity) {
-        jdbc.sql("""
-                        INSERT INTO riders (user_id, capacity, load)
-                        VALUES (:userId, :capacity, 0)
-                        """)
-                .param("userId", userId)
-                .param("capacity", capacity)
-                .update();
+        em.persist(new RiderEntity(userId, capacity, 0));
+        em.flush();
     }
 
     @Override
     public void insertRestaurant(UUID userId, String name, double lat, double lng) {
-        jdbc.sql("""
-                        INSERT INTO restaurants (user_id, name, lat, lng)
-                        VALUES (:userId, :name, :lat, :lng)
-                        """)
-                .param("userId", userId)
-                .param("name", name)
-                .param("lat", lat)
-                .param("lng", lng)
-                .update();
+        em.persist(new RestaurantEntity(userId, name, lat, lng));
+        em.flush();
     }
 }

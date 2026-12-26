@@ -1,24 +1,26 @@
 package com.tomato.dispatch;
 
 import com.tomato.auth.AuthPrincipal;
+import com.tomato.auth.RiderEntity;
 import com.tomato.auth.Role;
 import com.tomato.common.ApiException;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Optional;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/riders")
 public class RiderProfileController {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public RiderProfileController(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public RiderProfileController(EntityManager em) {
+        this.em = em;
     }
 
     public record RiderProfileResponse(UUID id, int capacity, int load) {
@@ -29,14 +31,8 @@ public class RiderProfileController {
         if (actor.role() != Role.RIDER) {
             throw ApiException.forbidden("RIDER_REQUIRED", "Only riders can access rider profile");
         }
-        return jdbc.sql("SELECT user_id, capacity, load FROM riders WHERE user_id = :id")
-                .param("id", actor.userId())
-                .query((rs, rowNum) -> new RiderProfileResponse(
-                        rs.getObject("user_id", UUID.class),
-                        rs.getInt("capacity"),
-                        rs.getInt("load")
-                ))
-                .optional()
+        return Optional.ofNullable(em.find(RiderEntity.class, actor.userId()))
+                .map(r -> new RiderProfileResponse(r.getUserId(), r.getCapacity(), r.getLoad()))
                 .orElseThrow(() -> ApiException.notFound("RIDER_NOT_FOUND", "Rider profile not found"));
     }
 }

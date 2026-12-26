@@ -5,11 +5,11 @@ import com.tomato.auth.Role;
 import com.tomato.auth.SecurityConfig;
 import com.tomato.auth.TokenIssuer;
 import com.tomato.common.GlobalExceptionHandler;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -35,7 +35,7 @@ class AdminControllerTest {
     private TokenIssuer tokenIssuer;
 
     @MockitoBean
-    private JdbcClient jdbc;
+    private EntityManager entityManager;
 
     @Test
     void customerCannotAccessAdminDashboard() throws Exception {

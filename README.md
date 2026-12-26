@@ -64,7 +64,7 @@ flowchart LR
 |---|---|
 | Language & Runtime | Java 21 |
 | Backend Framework | Spring Boot `4.2.1` (Spring Framework 7, Spring MVC, Spring Security, Spring Validation, Spring Actuator) |
-| Database & Migrations | PostgreSQL 17, Spring JDBC (`JdbcClient`), Flyway (`flyway-database-postgresql`) |
+| Database & Migrations | PostgreSQL 17, Hibernate 7 / Spring Data JPA (`EntityManager`, `ddl-auto: validate`), Flyway (`flyway-database-postgresql`) |
 | Geospatial & Presence Store | Redis 7 (`spring-boot-starter-data-redis`) |
 | Queue / Background Dispatch | PostgreSQL-backed `dispatch_jobs` table (`FOR UPDATE SKIP LOCKED`) + Spring Scheduling |
 | Authentication | Stateless JWT via JJWT `0.13.0` (`BCryptPasswordEncoder` for passwords) |

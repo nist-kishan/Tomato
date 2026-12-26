@@ -1,11 +1,11 @@
 package com.tomato.order;
 
 import com.tomato.auth.AuthPrincipal;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.tomato.auth.RestaurantEntity;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -17,12 +17,13 @@ import java.util.UUID;
 @Repository
 public class OrderQueryRepository {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public OrderQueryRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public OrderQueryRepository(EntityManager em) {
+        this.em = em;
     }
 
+    @SuppressWarnings("unchecked")
     public List<OrderSummary> findForActor(AuthPrincipal actor) {
         String baseSelect = """
                 SELECT o.id, o.customer_id, o.restaurant_id, r.name AS restaurant_name,
@@ -32,58 +33,63 @@ public class OrderQueryRepository {
                 JOIN restaurants r ON r.user_id = o.restaurant_id
                 """;
 
-        return switch (actor.role()) {
-            case ADMIN -> jdbc.sql(baseSelect + " ORDER BY o.created_at DESC LIMIT 100")
-                    .query(this::mapSummary)
-                    .list();
-            case CUSTOMER -> jdbc.sql(baseSelect + " WHERE o.customer_id = :userId ORDER BY o.created_at DESC LIMIT 100")
-                    .param("userId", actor.userId())
-                    .query(this::mapSummary)
-                    .list();
-            case RESTAURANT -> jdbc.sql(baseSelect + " WHERE o.restaurant_id = :userId ORDER BY o.created_at DESC LIMIT 100")
-                    .param("userId", actor.userId())
-                    .query(this::mapSummary)
-                    .list();
-            case RIDER -> jdbc.sql(baseSelect + " WHERE o.rider_id = :userId ORDER BY o.created_at DESC LIMIT 100")
-                    .param("userId", actor.userId())
-                    .query(this::mapSummary)
-                    .list();
+        List<Object[]> rows = switch (actor.role()) {
+            case ADMIN -> em.createNativeQuery(baseSelect + " ORDER BY o.created_at DESC LIMIT 100")
+                    .getResultList();
+            case CUSTOMER -> em.createNativeQuery(
+                            baseSelect + " WHERE o.customer_id = :userId ORDER BY o.created_at DESC LIMIT 100")
+                    .setParameter("userId", actor.userId())
+                    .getResultList();
+            case RESTAURANT -> em.createNativeQuery(
+                            baseSelect + " WHERE o.restaurant_id = :userId ORDER BY o.created_at DESC LIMIT 100")
+                    .setParameter("userId", actor.userId())
+                    .getResultList();
+            case RIDER -> em.createNativeQuery(
+                            baseSelect + " WHERE o.rider_id = :userId ORDER BY o.created_at DESC LIMIT 100")
+                    .setParameter("userId", actor.userId())
+                    .getResultList();
         };
+
+        return rows.stream().map(OrderQueryRepository::mapSummary).toList();
     }
 
     public List<RestaurantSummary> findAllRestaurants() {
-        return jdbc.sql("""
-                        SELECT user_id, name, lat, lng
-                        FROM restaurants
-                        ORDER BY name ASC
-                        LIMIT 200
-                        """)
-                .query((rs, rowNum) -> new RestaurantSummary(
-                        rs.getObject("user_id", UUID.class),
-                        rs.getString("name"),
-                        rs.getDouble("lat"),
-                        rs.getDouble("lng")
-                ))
-                .list();
+        return em.createQuery(
+                        "SELECT r FROM RestaurantEntity r ORDER BY r.name ASC", RestaurantEntity.class)
+                .setMaxResults(200)
+                .getResultList()
+                .stream()
+                .map(r -> new RestaurantSummary(r.getUserId(), r.getName(), r.getLat(), r.getLng()))
+                .toList();
     }
 
     public record RestaurantSummary(UUID id, String name, double lat, double lng) {
     }
 
-    private OrderSummary mapSummary(ResultSet rs, int rowNum) throws SQLException {
+    private static OrderSummary mapSummary(Object[] row) {
         return new OrderSummary(
-                rs.getObject("id", UUID.class),
-                rs.getObject("customer_id", UUID.class),
-                rs.getObject("restaurant_id", UUID.class),
-                rs.getString("restaurant_name"),
-                rs.getObject("rider_id", UUID.class),
-                OrderStatus.valueOf(rs.getString("status")),
-                PaymentStatus.valueOf(rs.getString("payment_status")),
-                rs.getLong("total"),
-                rs.getDouble("drop_lat"),
-                rs.getDouble("drop_lng"),
-                rs.getObject("created_at", OffsetDateTime.class).toInstant(),
-                rs.getObject("updated_at", OffsetDateTime.class).toInstant()
+                (UUID) row[0],
+                (UUID) row[1],
+                (UUID) row[2],
+                (String) row[3],
+                (UUID) row[4],
+                OrderStatus.valueOf((String) row[5]),
+                PaymentStatus.valueOf((String) row[6]),
+                ((Number) row[7]).longValue(),
+                ((Number) row[8]).doubleValue(),
+                ((Number) row[9]).doubleValue(),
+                toInstant(row[10]),
+                toInstant(row[11])
         );
+    }
+
+    private static Instant toInstant(Object value) {
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        return ((java.sql.Timestamp) value).toInstant();
     }
 }

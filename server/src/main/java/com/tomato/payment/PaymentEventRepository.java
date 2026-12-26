@@ -1,6 +1,6 @@
 package com.tomato.payment;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
 import java.util.UUID;
@@ -8,23 +8,23 @@ import java.util.UUID;
 @Repository
 public class PaymentEventRepository implements PaymentEventStore {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public PaymentEventRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public PaymentEventRepository(EntityManager em) {
+        this.em = em;
     }
 
     @Override
     public boolean tryInsert(String eventId, UUID orderId, long amount) {
-        int rows = jdbc.sql("""
+        int rows = em.createNativeQuery("""
                         INSERT INTO payment_events (event_id, order_id, amount)
                         VALUES (:eventId, :orderId, :amount)
                         ON CONFLICT (event_id) DO NOTHING
                         """)
-                .param("eventId", eventId)
-                .param("orderId", orderId)
-                .param("amount", amount)
-                .update();
+                .setParameter("eventId", eventId)
+                .setParameter("orderId", orderId)
+                .setParameter("amount", amount)
+                .executeUpdate();
         return rows == 1;
     }
 }

@@ -2,30 +2,30 @@ package com.tomato.admin;
 
 import com.tomato.auth.AuthPrincipal;
 import com.tomato.auth.Role;
+import com.tomato.auth.UserEntity;
 import com.tomato.common.ApiException;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import jakarta.persistence.EntityManager;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * Real PostgreSQL-backed admin metrics and user directory.
+ * Real PostgreSQL-backed admin metrics and user directory using Hibernate.
  * Strictly restricted to ADMIN role. Never returns password hashes.
  */
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
 
-    private final JdbcClient jdbc;
+    private final EntityManager em;
 
-    public AdminController(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    public AdminController(EntityManager em) {
+        this.em = em;
     }
 
     public record HourlyBucket(String label, long orders) {
@@ -52,6 +52,7 @@ public class AdminController {
     }
 
     @GetMapping("/dashboard")
+    @SuppressWarnings("unchecked")
     public AdminDashboardResponse dashboard(@AuthenticationPrincipal AuthPrincipal actor) {
         requireAdmin(actor);
 
@@ -73,7 +74,7 @@ public class AdminController {
                 """);
         long overCapacity = count("SELECT COUNT(*) FROM riders WHERE load < 0 OR load > capacity");
 
-        List<HourlyBucket> hourly = jdbc.sql("""
+        List<Object[]> rows = em.createNativeQuery("""
                         SELECT to_char(date_trunc('hour', created_at), 'HH24:00') AS bucket,
                                COUNT(*) AS cnt
                         FROM orders
@@ -81,8 +82,11 @@ public class AdminController {
                         ORDER BY date_trunc('hour', created_at) ASC
                         LIMIT 24
                         """)
-                .query((rs, rowNum) -> new HourlyBucket(rs.getString("bucket"), rs.getLong("cnt")))
-                .list();
+                .getResultList();
+
+        List<HourlyBucket> hourly = rows.stream()
+                .map(row -> new HourlyBucket((String) row[0], ((Number) row[1]).longValue()))
+                .toList();
 
         return new AdminDashboardResponse(
                 customers, restaurants, riders, totalOrders, activeOrders, deliveredOrders,
@@ -94,24 +98,18 @@ public class AdminController {
     @GetMapping("/users")
     public List<AdminUserSummary> listUsers(@AuthenticationPrincipal AuthPrincipal actor) {
         requireAdmin(actor);
-        return jdbc.sql("""
-                        SELECT id, email, role, created_at
-                        FROM users
-                        ORDER BY created_at DESC
-                        LIMIT 200
-                        """)
-                .query((rs, rowNum) -> new AdminUserSummary(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("email"),
-                        rs.getString("role"),
-                        rs.getObject("created_at", OffsetDateTime.class).toInstant()
-                ))
-                .list();
+        return em.createQuery(
+                        "SELECT u FROM UserEntity u ORDER BY u.createdAt DESC", UserEntity.class)
+                .setMaxResults(200)
+                .getResultList()
+                .stream()
+                .map(u -> new AdminUserSummary(u.getId(), u.getEmail(), u.getRole().name(), u.getCreatedAt()))
+                .toList();
     }
 
     private long count(String sql) {
-        Long value = jdbc.sql(sql).query(Long.class).single();
-        return value == null ? 0L : value;
+        Object value = em.createNativeQuery(sql).getSingleResult();
+        return value == null ? 0L : ((Number) value).longValue();
     }
 
     private static void requireAdmin(AuthPrincipal actor) {
