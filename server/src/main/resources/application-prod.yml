@@ -1,0 +1,14 @@
+# Production profile: fail fast when required secrets are missing.
+tomato:
+  eval:
+    hooks-enabled: ${EVAL_HOOKS_ENABLED:false}
+  jwt:
+    secret: ${JWT_SECRET}
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET}
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
