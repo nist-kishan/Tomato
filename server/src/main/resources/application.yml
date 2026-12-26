@@ -6,7 +6,7 @@ spring:
   datasource:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomato}
     username: ${DATABASE_USERNAME:tomato}
-    password: ${DATABASE_PASSWORD:tomato_dev_password}
+    password: ${DATABASE_PASSWORD}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:20}
       minimum-idle: 5
@@ -50,10 +50,10 @@ management:
 
 tomato:
   jwt:
-    secret: ${JWT_SECRET:ffe909b0c1a89ed961cd657b2754f3650f590bc0add80ad0efa1aaf3272b2f31}
+    secret: ${JWT_SECRET}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:86400}
   payment:
-    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:change-me-webhook-secret}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET}
     razorpay-webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
   eval:
     hooks-enabled: ${EVAL_HOOKS_ENABLED:false}
